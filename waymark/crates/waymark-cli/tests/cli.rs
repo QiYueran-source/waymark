@@ -8,10 +8,18 @@
 use std::process::{Command, Output};
 
 use camino::Utf8PathBuf;
+use waymark_core::store::MAX_DISCOVERY_DEPTH;
 
 /// The binary under test.
 fn waymark() -> Command {
     Command::new(env!("CARGO_BIN_EXE_waymark"))
+}
+
+/// Prevent the child from resolving an ambient Git identity.
+fn waymark_without_git() -> Command {
+    let mut command = waymark();
+    command.env_remove("PATH");
+    command
 }
 
 struct Run {
@@ -60,6 +68,17 @@ fn tempdir() -> (tempfile::TempDir, Utf8PathBuf) {
 /// Initialize a project and return its root.
 fn init(root: &Utf8PathBuf) -> Run {
     run(waymark().arg("init").arg("--project").arg(root))
+}
+
+/// Initialize a project without seeding an operator from Git.
+fn project_without_git() -> (tempfile::TempDir, Utf8PathBuf) {
+    let (dir, root) = tempdir();
+    let result = run(waymark_without_git()
+        .arg("init")
+        .arg("--project")
+        .arg(&root));
+    assert_eq!(result.status(), 0, "stderr: {}", result.stderr());
+    (dir, root)
 }
 
 /// Create one item and return its stable ID, parsed out of the JSON envelope.
@@ -138,9 +157,8 @@ fn init_in_json_mode_puts_the_envelope_on_stdout() {
 
 #[test]
 fn create_writes_one_document_and_names_it_in_human_mode() {
-    let (_dir, root) = tempdir();
-    init(&root);
-    let result = run(waymark()
+    let (_dir, root) = project_without_git();
+    let result = run(waymark_without_git()
         .arg("create")
         .arg("--project")
         .arg(&root)
@@ -184,9 +202,8 @@ fn create_writes_one_document_and_names_it_in_human_mode() {
 
 #[test]
 fn create_in_json_mode_returns_the_item_and_its_path() {
-    let (_dir, root) = tempdir();
-    init(&root);
-    let result = run(waymark()
+    let (_dir, root) = project_without_git();
+    let result = run(waymark_without_git()
         .arg("--json")
         .arg("create")
         .arg("--project")
@@ -356,7 +373,13 @@ fn showing_an_absent_item_exits_two() {
 
 #[test]
 fn running_outside_a_project_exits_five() {
-    let (dir, root) = tempdir();
+    let (dir, mut root) = tempdir();
+    // Keep every directory searched by discovery inside the fixture, even if
+    // the host's temporary directory lives inside an existing Waymark project.
+    for _ in 0..MAX_DISCOVERY_DEPTH {
+        root.push("x");
+    }
+    std::fs::create_dir_all(&root).expect("a directory beyond the discovery limit");
     let result = run(waymark()
         .arg("show")
         .arg("wm-000000000000")
